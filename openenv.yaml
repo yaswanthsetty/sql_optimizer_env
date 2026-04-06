@@ -1,0 +1,31 @@
+name: sql_optimizer
+version: "1.0"
+description: "Autonomous SQL query optimization and debugging environment for live SQLite tasks"
+tags:
+  - sqlite
+  - reinforcement-learning
+  - query-optimization
+  - fastapi
+
+env_vars:
+  SQL_TASK: easy
+  API_BASE_URL: ""
+  MODEL_NAME: ""
+  HF_TOKEN: ""
+
+environment:
+  type: http
+  base_url: http://127.0.0.1:8000
+  reset_path: /reset
+  step_path: /step
+  state_path: /state
+
+runtime:
+  docker:
+    context: .
+    dockerfile: server/Dockerfile
+    ports:
+      - "8000:8000"
+
+inference:
+  script: inference.py
