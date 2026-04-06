@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from models import SQLAction, SQLObservation
@@ -24,17 +25,7 @@ def _env_factory() -> SQLOptimizerEnvironment:
 
 
 def _build_base_app() -> FastAPI:
-    try:
-        from openenv.core import create_fastapi_app
-
-        return create_fastapi_app(
-            env=_env_factory,
-            action_cls=SQLAction,
-            observation_cls=SQLObservation,
-        )
-    except Exception as exc:
-        logger.warning("create_fastapi_app unavailable, falling back to plain FastAPI: %s", exc)
-        return FastAPI(title="SQL Optimizer Env", version="1.0.0")
+    return FastAPI(title="SQL Optimizer Env", version="1.0.0")
 
 
 app = _build_base_app()
@@ -58,6 +49,77 @@ def step(action: SQLAction) -> dict[str, Any]:
         return obs.model_dump()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.websocket("/ws")
+async def websocket_session(websocket: WebSocket) -> None:
+    await websocket.accept()
+    env = SQLOptimizerEnvironment()
+
+    try:
+        while True:
+            message = await websocket.receive_json()
+            msg_type = message.get("type")
+            data = message.get("data") or {}
+
+            if msg_type == "reset":
+                obs = env.reset(**data)
+                await websocket.send_json(
+                    {
+                        "type": "observation",
+                        "data": {
+                            "observation": obs.model_dump(),
+                            "reward": obs.reward,
+                            "done": obs.done,
+                        },
+                    }
+                )
+            elif msg_type == "step":
+                action = SQLAction.model_validate(data)
+                obs = env.step(action)
+                await websocket.send_json(
+                    {
+                        "type": "observation",
+                        "data": {
+                            "observation": obs.model_dump(),
+                            "reward": obs.reward,
+                            "done": obs.done,
+                        },
+                    }
+                )
+            elif msg_type == "state":
+                await websocket.send_json(
+                    {
+                        "type": "state",
+                        "data": env.state.model_dump(),
+                    }
+                )
+            elif msg_type == "close":
+                break
+            else:
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "data": {
+                            "message": f"Unknown message type: {msg_type}",
+                            "code": "UNKNOWN_TYPE",
+                        },
+                    }
+                )
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        with suppress(Exception):
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "data": {"message": str(exc), "code": "EXECUTION_ERROR"},
+                }
+            )
+    finally:
+        env.close()
+        with suppress(Exception):
+            await websocket.close()
 
 
 @app.get("/state")

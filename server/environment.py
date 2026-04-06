@@ -103,12 +103,6 @@ class SQLOptimizerEnvironment(Environment):
         except Exception:
             pass
 
-        if task_level:
-            self._task_level = task_level.lower()
-        self._task = get_task(self._task_level)
-        master = self._prepare_master(self._task_level)
-        self._db_path, self._conn = self._clone_master_for_episode(master)
-
         self._episode_id = episode_id or f"{self._task_level}-{os.getpid()}-{id(self)}"
         self._step_count = 0
         self._accumulated_reward = 0.0
@@ -121,12 +115,37 @@ class SQLOptimizerEnvironment(Environment):
         self._done = False
         self._final_score = 0.0
         self._explain_cache = {}
+        self._gold_result = tuple()
+        self._baseline_cost = 0.0
+        self._current_cost = 0.0
 
-        self._gold_result = tuple(tuple(r) for r in self._task["gold_result"])
-        self._baseline_cost = float(self._task["baseline_cost"])
-        self._current_cost = self._baseline_cost
+        if task_level:
+            self._task_level = task_level.lower()
 
-        obs = self._build_observation(done=False, step_reward=0.0, error="")
+        self._task = {
+            "description": "",
+            "broken_query": "",
+            "gold_query": "",
+            "gold_result": [],
+            "baseline_cost": 0.0,
+            "max_steps": 10,
+        }
+
+        try:
+            self._task = get_task(self._task_level)
+            master = self._prepare_master(self._task_level)
+            self._db_path, self._conn = self._clone_master_for_episode(master)
+            self._gold_result = tuple(tuple(r) for r in self._task.get("gold_result", []))
+            self._baseline_cost = float(self._task.get("baseline_cost", 0.0))
+            self._current_cost = self._baseline_cost
+            error = ""
+        except Exception as exc:
+            self._last_error = str(exc)
+            self._last_execution_result = f"ResetError: {exc}"
+            self._conn = None
+            error = self._last_error
+
+        obs = self._build_observation(done=False, step_reward=0.0, error=error)
         self._previous_observation = obs
         return obs
 
@@ -149,6 +168,10 @@ class SQLOptimizerEnvironment(Environment):
         rows = rows or []
         match_count = len(frozenset(rows).intersection(frozenset(self._gold_result))) if rows else 0
         repeated = bool(action and repetition_penalty(self._history, action.model_dump()) < 0)
+        try:
+            current_schema = schema_info(self._conn) if self._conn else ""
+        except Exception:
+            current_schema = ""
 
         metadata = {
             "episode_id": self._episode_id,
@@ -165,9 +188,9 @@ class SQLOptimizerEnvironment(Environment):
             done=done,
             reward=round(self._accumulated_reward, 4),
             metadata=metadata,
-            task_description=self._task["description"],
-            broken_query=self._task["broken_query"],
-            schema_info=schema_info(self._conn) if self._conn else "",
+            task_description=self._task.get("description", ""),
+            broken_query=self._task.get("broken_query", ""),
+            schema_info=current_schema,
             last_execution_result=self._last_execution_result,
             last_explain_output=self._last_explain_output,
             step_count=self._step_count,
