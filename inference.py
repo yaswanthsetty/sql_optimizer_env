@@ -76,7 +76,10 @@ def _error_from_obs(obs: dict[str, Any]) -> str | None:
 def run() -> int:
     api_base_url = os.getenv("API_BASE_URL")
     model_name = os.getenv("MODEL_NAME", "")
-    token = os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY")
+    if (api_base_url or "").lower().find("openai.com") >= 0:
+        token = os.getenv("OPENAI_API_KEY") or os.getenv("HF_TOKEN")
+    else:
+        token = os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY")
     env_url = os.getenv("ENV_BASE_URL", "http://127.0.0.1:8000")
 
     if not api_base_url or not token or not model_name:

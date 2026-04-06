@@ -1,3 +1,13 @@
+---
+title: SQL Optimizer Env
+emoji: "🤖"
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # SQL Optimizer OpenEnv
 
 Autonomous SQL query optimization and debugging simulator for OpenEnv Round 1.

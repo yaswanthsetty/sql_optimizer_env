@@ -32,7 +32,7 @@ def final_grade(
     - 0.4 for exact result set match.
     - up to 0.2 for cost improvement.
     - 0.1 for no SELECT *.
-    - up to 0.3 for step efficiency (≤3 steps → 0.3, ≤5 → 0.2, ≤8 → 0.1).
+    - up to 0.3 for step efficiency (<=3 steps -> 0.3, <=5 -> 0.2, <=8 -> 0.1).
     - 0.0 if required index not created (hard task).
     """
     try:
