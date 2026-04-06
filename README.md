@@ -52,6 +52,21 @@ This environment simulates database reliability engineering workflows where an a
 | step_count | int | Current step number |
 | last_reward | float | Reward from most recent action |
 
+## API Endpoints
+
+Core OpenEnv contract endpoints:
+
+- `POST /reset`
+- `POST /step`
+- `GET /state`
+- `WS /ws` (persistent session used by OpenEnv `EnvClient`)
+
+Auxiliary endpoints (non-core, provided for convenience/debugging):
+
+- `GET /health`
+- `POST /reset_with_task`
+- `GET /grade`
+
 ## Tasks
 
 - Easy: Broken JOIN in e-commerce aggregation.

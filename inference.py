@@ -87,7 +87,18 @@ def run() -> int:
 
     llm_client = OpenAI(base_url=api_base_url, api_key=token) if api_base_url and token and model_name else None
 
-    with SQLOptimizerClient(env_url).sync() as env:
+    try:
+        env_context = SQLOptimizerClient(env_url).sync()
+        env_context.connect()
+    except Exception as exc:
+        connect_error = str(exc).replace("\n", " ")
+        for task in TASKS:
+            print(f"[START] task={task} env=sql_optimizer model={model_name}")
+            print(f"[STEP] step=1 action=execute_query reward=-0.10 done=true error={connect_error}")
+            print("[END] success=false steps=1 score=0.00 rewards=-0.10")
+        return 0
+
+    with env_context as env:
         for task in TASKS:
             rewards: list[float] = []
             success = False
@@ -161,7 +172,11 @@ def run() -> int:
                 error_text = str(exc).replace("\n", " ")
                 print("[STEP] step=1 action=execute_query reward=-0.10 done=true error=" + error_text)
             finally:
-                score = max(0.0, min(1.0, sum(rewards)))
+                try:
+                    score = float(env.grade())
+                    score = max(0.0, min(1.0, score))
+                except Exception:
+                    score = max(0.0, min(1.0, sum(rewards)))
                 rewards_str = ",".join(f"{r:.2f}" for r in rewards)
                 print(
                     f"[END] success={'true' if success else 'false'} steps={steps_used} "

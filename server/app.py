@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class ResetTaskRequest(BaseModel):
-    task: str
+    task: Literal["easy", "medium", "hard"]
 
 
 _ENV_SINGLETON = SQLOptimizerEnvironment()
@@ -92,6 +92,13 @@ async def websocket_session(websocket: WebSocket) -> None:
                     {
                         "type": "state",
                         "data": env.state.model_dump(),
+                    }
+                )
+            elif msg_type == "grade":
+                await websocket.send_json(
+                    {
+                        "type": "grade",
+                        "data": {"score": float(env.grade)},
                     }
                 )
             elif msg_type == "close":

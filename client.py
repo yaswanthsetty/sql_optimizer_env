@@ -25,3 +25,9 @@ class SQLOptimizerClient(EnvClient[SQLAction, SQLObservation, SQLState]):
 
     def _parse_state(self, payload: Dict[str, Any]) -> SQLState:
         return SQLState.model_validate(payload)
+
+    async def grade(self) -> float:
+        """Return deterministic task score for the current websocket session."""
+        response = await self._send_and_receive({"type": "grade"})
+        data = response.get("data", {})
+        return float(data.get("score", 0.0))
