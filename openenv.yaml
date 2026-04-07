@@ -10,6 +10,7 @@ tags:
 env_vars:
   SQL_TASK: easy
   API_BASE_URL: ""
+  API_KEY: ""
   MODEL_NAME: ""
   HF_TOKEN: ""
 
@@ -23,7 +24,7 @@ environment:
 runtime:
   docker:
     context: .
-    dockerfile: server/Dockerfile
+    dockerfile: Dockerfile
     ports:
       - "8000:8000"
 

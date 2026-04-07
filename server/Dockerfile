@@ -10,6 +10,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc git libsqlite3-dev sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
+# NOTE: This Dockerfile must be built from the project ROOT directory:
+#   docker build -f server/Dockerfile .
+# The root Dockerfile (./Dockerfile) is preferred and identical.
 COPY . /app
 
 RUN pip install --no-cache-dir -r requirements.txt

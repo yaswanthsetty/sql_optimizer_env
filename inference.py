@@ -1,26 +1,165 @@
+"""
+SQL Optimizer Inference Script
+==============================
+
+MANDATORY environment variables (injected by hackathon validator):
+    API_BASE_URL    The LiteLLM proxy endpoint for the LLM.
+    API_KEY         The API key for the above proxy.
+    MODEL_NAME      The model identifier to use for inference.
+
+Optional:
+    HF_TOKEN        Alias for API_KEY (fallback).
+    OPENAI_API_KEY  Secondary fallback for API key.
+    ENV_BASE_URL    URL of the running SQL Optimizer env (default: http://127.0.0.1:8000).
+
+STDOUT FORMAT
+The script emits exactly three line types per task:
+    [START] task=<task_name> env=<benchmark> model=<model_name>
+    [STEP]  step=<n> action=<action_str> reward=<0.00> done=<true|false> error=<msg|null>
+    [END]   success=<true|false> steps=<n> score=<score> rewards=<r1,r2,...,rn>
+"""
 from __future__ import annotations
 
 import json
 import os
 import re
-from typing import Any
+import sys
+from typing import Any, Optional
 
+import httpx
 from openai import OpenAI
 
-from client import SQLOptimizerClient
+# ---------------------------------------------------------------------------
+# Configuration — read from environment (injected by hackathon validator)
+# ---------------------------------------------------------------------------
+
+# PRIMARY: API_KEY is what the hackathon validator injects for the LiteLLM proxy
+API_KEY: str = (
+    os.getenv("API_KEY")
+    or os.getenv("HF_TOKEN")
+    or os.getenv("OPENAI_API_KEY")
+    or ""
+)
+
+API_BASE_URL: str = os.getenv("API_BASE_URL") or "https://router.huggingface.co/v1"
+MODEL_NAME: str = os.getenv("MODEL_NAME") or "Qwen/Qwen2.5-72B-Instruct"
+ENV_BASE_URL: str = (os.getenv("ENV_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+
 TASKS = ["easy", "medium", "hard"]
 TASK_MAX_STEPS = {"easy": 10, "medium": 12, "hard": 15}
+BENCHMARK = "sql_optimizer"
+
+# ---------------------------------------------------------------------------
+# Logging helpers — emit lines exactly as required by the validator spec
+# ---------------------------------------------------------------------------
 
 
-def parse_llm_response(text: str) -> dict[str, Any]:
+def log_start(task: str, model: str) -> None:
+    print(f"[START] task={task} env={BENCHMARK} model={model}", flush=True)
+
+
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
+    error_val = error if error else "null"
+    done_val = str(done).lower()
+    print(
+        f"[STEP] step={step} action={action} reward={reward:.2f} done={done_val} error={error_val}",
+        flush=True,
+    )
+
+
+def log_end(success: bool, steps: int, score: float, rewards: list[float]) -> None:
+    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    print(
+        f"[END] success={str(success).lower()} steps={steps} score={score:.2f} rewards={rewards_str}",
+        flush=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Environment HTTP client — plain httpx calls to the FastAPI server
+# ---------------------------------------------------------------------------
+
+
+class SQLEnvHTTPClient:
+    """Thin HTTP wrapper around the FastAPI SQL Optimizer environment."""
+
+    def __init__(self, base_url: str, timeout: float = 60.0) -> None:
+        self._base = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout)
+
+    def health(self) -> dict:
+        return self._client.get(f"{self._base}/health").json()
+
+    def reset(self, task_level: str) -> dict:
+        resp = self._client.post(
+            f"{self._base}/reset_with_task",
+            json={"task": task_level},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def step(self, command: str, sql: Optional[str] = None,
+             table: Optional[str] = None, column: Optional[str] = None) -> dict:
+        payload: dict[str, Any] = {"command": command}
+        if sql is not None:
+            payload["sql"] = sql
+        if table is not None:
+            payload["table"] = table
+        if column is not None:
+            payload["column"] = column
+        resp = self._client.post(f"{self._base}/step", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def grade(self) -> float:
+        resp = self._client.get(f"{self._base}/grade")
+        resp.raise_for_status()
+        data = resp.json()
+        return float(data.get("score", 0.0))
+
+    def close(self) -> None:
+        self._client.close()
+
+
+# ---------------------------------------------------------------------------
+# LLM helpers
+# ---------------------------------------------------------------------------
+
+
+def _build_prompt(obs: dict[str, Any]) -> str:
+    """Build the user prompt sent to the LLM at each step."""
+    return (
+        "You are an expert SQL optimizer working in a live SQLite environment.\n"
+        "Reply with ONLY a JSON object — no markdown fences, no prose.\n\n"
+        "Available commands:\n"
+        '  {"command":"execute_query","sql":"<SQL>"}\n'
+        '  {"command":"explain_query","sql":"<SQL>"}\n'
+        '  {"command":"add_index","table":"<table>","column":"<col>"}\n'
+        '  {"command":"submit_fix","sql":"<SQL>"}\n\n'
+        f"Task description:\n{obs.get('task_description', '')}\n\n"
+        f"Database schema:\n{obs.get('schema_info', '')}\n\n"
+        f"Broken query:\n{obs.get('broken_query', '')}\n\n"
+        f"Last execution result:\n{obs.get('last_execution_result', '')}\n\n"
+        f"Last EXPLAIN output:\n{obs.get('last_explain_output', '')}\n\n"
+        f"Step: {obs.get('step_count', 0)}  |  Last reward: {obs.get('last_reward', 0.0):.2f}\n\n"
+        "Strategy: Fix the broken query using the action commands above. "
+        "Start by executing to see the error, then fix column/join issues, "
+        "and call submit_fix once the query is correct."
+    )
+
+
+def _parse_llm_response(text: str) -> dict[str, Any]:
+    """Parse LLM response into an action dict."""
     raw = (text or "").strip()
     if not raw:
         return {"command": "execute_query", "sql": ""}
 
+    # Strip markdown fences
     if raw.startswith("```"):
         raw = re.sub(r"^```(?:json|sql)?", "", raw).strip()
         raw = re.sub(r"```$", "", raw).strip()
 
+    # Try direct JSON parse
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
@@ -28,160 +167,153 @@ def parse_llm_response(text: str) -> dict[str, Any]:
     except Exception:
         pass
 
+    # Try extracting JSON object from prose
     start = raw.find("{")
     end = raw.rfind("}")
     if start >= 0 and end > start:
         try:
-            parsed = json.loads(raw[start : end + 1])
+            parsed = json.loads(raw[start: end + 1])
             if isinstance(parsed, dict):
                 return parsed
         except Exception:
             pass
 
-    code_match = re.findall(r"```(?:sql)?\n(.*?)```", text or "", flags=re.S | re.I)
-    if code_match:
-        return {"command": "execute_query", "sql": code_match[0].strip()}
-
+    # Fallback: treat entire text as SQL to execute
     return {"command": "execute_query", "sql": raw}
 
 
-def _prompt(obs: dict[str, Any]) -> str:
-    return (
-        "You are optimizing SQL in a live SQLite environment. Reply with JSON only.\n"
-        "Format: {\"command\":\"execute_query|explain_query|add_index|submit_fix\",\"sql\":\"...\",\"table\":null,\"column\":null}.\n"
-        "Task description:\n"
-        f"{obs.get('task_description','')}\n\n"
-        "Schema:\n"
-        f"{obs.get('schema_info','')}\n\n"
-        "Broken query:\n"
-        f"{obs.get('broken_query','')}\n\n"
-        "Last execution result:\n"
-        f"{obs.get('last_execution_result','')}\n\n"
-        "Last explain output:\n"
-        f"{obs.get('last_explain_output','')}\n\n"
-        f"Step count: {obs.get('step_count',0)}\n"
-        f"Last reward: {obs.get('last_reward',0.0)}\n"
-        "Prioritize correctness first, then reduce scan-heavy plans."
-    )
+def _get_llm_action(
+    llm_client: OpenAI,
+    obs: dict[str, Any],
+    max_tokens: int = 400,
+) -> tuple[dict[str, Any], Optional[str]]:
+    """Call the LLM and return (action_dict, error_string_or_None)."""
+    try:
+        completion = llm_client.chat.completions.create(
+            model=MODEL_NAME,
+            temperature=0.1,
+            max_tokens=max_tokens,
+            messages=[
+                {"role": "system", "content": "Return strict JSON only. No markdown, no explanation."},
+                {"role": "user", "content": _build_prompt(obs)},
+            ],
+        )
+        response_text = completion.choices[0].message.content or ""
+        action = _parse_llm_response(response_text)
+        return action, None
+    except Exception as exc:
+        err = str(exc).replace("\n", " ")
+        return {"command": "execute_query", "sql": ""}, err
 
 
-def _error_from_obs(obs: dict[str, Any]) -> str | None:
-    result = str(obs.get("last_execution_result", ""))
-    if result.startswith("SQLiteError:"):
-        return result.replace("\n", " ")
-    return None
+# ---------------------------------------------------------------------------
+# Main runner
+# ---------------------------------------------------------------------------
 
 
 def run() -> int:
-    api_base_url = os.getenv("API_BASE_URL")
-    model_name = os.getenv("MODEL_NAME", "")
-    base_lower = (api_base_url or "").lower()
-    if "huggingface" in base_lower or "router" in base_lower:
-        token = os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY")
-    elif "openai.com" in base_lower:
-        token = os.getenv("OPENAI_API_KEY") or os.getenv("HF_TOKEN")
-    else:
-        token = os.getenv("HF_TOKEN") or os.getenv("OPENAI_API_KEY")
-    env_url = os.getenv("ENV_BASE_URL", "http://127.0.0.1:8000")
-    max_tokens = 512 if "/" in model_name else 300
+    # Validate required environment variables
+    if not API_KEY:
+        print(
+            "[ERROR] No API key found. Set API_KEY (or HF_TOKEN / OPENAI_API_KEY) "
+            "and API_BASE_URL before running.",
+            file=sys.stderr,
+            flush=True,
+        )
+        for task in TASKS:
+            log_start(task=task, model=MODEL_NAME)
+            log_step(1, "execute_query", -0.10, True, "missing_api_key")
+            log_end(False, 1, 0.0, [-0.10])
+        return 1
 
-    llm_client = OpenAI(base_url=api_base_url, api_key=token) if api_base_url and token and model_name else None
+    # Initialize OpenAI client pointing to the LiteLLM proxy
+    llm_client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
+    max_tokens = 512 if "/" in MODEL_NAME else 300
+
+    # Connect to the environment
+    env = SQLEnvHTTPClient(ENV_BASE_URL)
+    try:
+        env.health()
+    except Exception as exc:
+        err_msg = str(exc).replace("\n", " ")
+        for task in TASKS:
+            log_start(task=task, model=MODEL_NAME)
+            log_step(1, "execute_query", -0.10, True, f"env_unreachable: {err_msg}")
+            log_end(False, 1, 0.0, [-0.10])
+        env.close()
+        return 1
 
     try:
-        env_context = SQLOptimizerClient(env_url).sync()
-        env_context.connect()
-    except Exception as exc:
-        connect_error = str(exc).replace("\n", " ")
-        for task in TASKS:
-            print(f"[START] task={task} env=sql_optimizer model={model_name}")
-            print(f"[STEP] step=1 action=execute_query reward=-0.10 done=true error={connect_error}")
-            print("[END] success=false steps=1 score=0.00 rewards=-0.10")
-        return 0
-
-    with env_context as env:
         for task in TASKS:
             rewards: list[float] = []
             success = False
             steps_used = 0
-            print(f"[START] task={task} env=sql_optimizer model={model_name}")
+            score = 0.0
+
+            log_start(task=task, model=MODEL_NAME)
 
             try:
-                obs_result = env.reset(task_level=task)
-                obs_obj = obs_result.observation.model_dump()
+                obs = env.reset(task_level=task)
 
                 for step in range(1, TASK_MAX_STEPS[task] + 1):
-                    action: dict[str, Any] = {"command": "execute_query", "sql": ""}
-                    action_error: str | None = None
+                    # Get action from LLM
+                    action, llm_error = _get_llm_action(llm_client, obs, max_tokens)
 
-                    if llm_client is None:
-                        action_error = "llm_unavailable"
-                    else:
-                        try:
-                            completion = llm_client.chat.completions.create(
-                                model=model_name,
-                                temperature=0.2,
-                                max_tokens=max_tokens,
-                                messages=[
-                                    {"role": "system", "content": "Return strict JSON only."},
-                                    {"role": "user", "content": _prompt(obs_obj)},
-                                ],  # type: ignore[arg-type]
-                            )
-                            response_text = completion.choices[0].message.content or ""
-                            action = parse_llm_response(response_text)
-                        except Exception as exc:
-                            action_error = str(exc).replace("\n", " ")
+                    cmd = str(action.get("command", "execute_query"))
+                    sql = action.get("sql") if isinstance(action.get("sql"), str) else None
+                    table = action.get("table") if isinstance(action.get("table"), str) else None
+                    col = action.get("column") if isinstance(action.get("column"), str) else None
 
-                    action_command = str(action.get("command", "execute_query"))
-                    action_sql = action.get("sql") if isinstance(action.get("sql"), str) else ""
-                    action_table = action.get("table") if isinstance(action.get("table"), str) else None
-                    action_column = action.get("column") if isinstance(action.get("column"), str) else None
+                    # Execute action in environment
+                    step_err: Optional[str] = llm_error
+                    reward = -0.10
+                    done = False
 
                     try:
-                        step_result = env.step(
-                            {
-                                "command": action_command,
-                                "sql": action_sql,
-                                "table": action_table,
-                                "column": action_column,
-                            }
-                        )
-                        obs_obj = step_result.observation.model_dump()
-                        reward = float(obs_obj.get("last_reward", 0.0))
-                        done = bool(obs_obj.get("done", False))
-                        err = action_error or _error_from_obs(obs_obj)
-                    except Exception as exc:
-                        reward = -0.1
-                        done = False
-                        err = action_error or str(exc).replace("\n", " ")
+                        obs = env.step(command=cmd, sql=sql, table=table, column=col)
+                        reward = float(obs.get("last_reward", 0.0))
+                        done = bool(obs.get("done", False))
 
-                    steps_used = step
+                        # Surface SQLite errors from observation
+                        last_res = str(obs.get("last_execution_result", ""))
+                        if last_res.startswith("SQLiteError:") and not step_err:
+                            step_err = last_res.replace("\n", " ")
+                    except Exception as exc:
+                        step_err = str(exc).replace("\n", " ")
+                        done = False
+
                     rewards.append(reward)
-                    done_str = "true" if done else "false"
-                    err_str = "null" if err is None else err
-                    print(
-                        f"[STEP] step={step} action={action_command} reward={reward:.2f} "
-                        f"done={done_str} error={err_str}"
-                    )
+                    steps_used = step
+                    log_step(step=step, action=cmd, reward=reward, done=done, error=step_err)
 
                     if done:
                         success = True
                         break
+
             except Exception as exc:
-                steps_used = 1
-                rewards.append(-0.1)
-                error_text = str(exc).replace("\n", " ")
-                print("[STEP] step=1 action=execute_query reward=-0.10 done=true error=" + error_text)
+                steps_used = max(steps_used, 1)
+                err_text = str(exc).replace("\n", " ")
+                if not rewards:
+                    rewards.append(-0.10)
+                log_step(1, "execute_query", -0.10, True, err_text)
+
             finally:
                 try:
-                    score = float(env.grade())
+                    score = env.grade()
                     score = max(0.0, min(1.0, score))
                 except Exception:
-                    score = max(0.0, min(1.0, sum(rewards)))
-                rewards_str = ",".join(f"{r:.2f}" for r in rewards)
-                print(
-                    f"[END] success={'true' if success else 'false'} steps={steps_used} "
-                    f"score={score:.2f} rewards={rewards_str}"
+                    pos_total = sum(r for r in rewards if r > 0)
+                    score = max(0.0, min(1.0, pos_total))
+
+                log_end(
+                    success=success,
+                    steps=steps_used,
+                    score=score,
+                    rewards=rewards,
                 )
+
+    finally:
+        env.close()
 
     return 0
 
