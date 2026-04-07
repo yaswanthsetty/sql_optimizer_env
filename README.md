@@ -6,6 +6,8 @@ colorTo: green
 sdk: docker
 app_port: 8000
 pinned: false
+tags:
+	- openenv
 ---
 
 # SQL Optimizer OpenEnv
@@ -111,11 +113,17 @@ docker run -d -p 8000:8000 -e SQL_TASK=easy sql_optimizer_env
 
 ```bash
 # Required variables
-export API_BASE_URL="https://api.openai.com/v1"
-export MODEL_NAME="gpt-4o-mini"
-export HF_TOKEN="your_token"  # or OPENAI_API_KEY
+export API_BASE_URL="https://router.huggingface.co/v1"
+export MODEL_NAME="Qwen/Qwen2.5-72B-Instruct"
+export API_KEY="your_litellm_or_hf_proxy_token"
 
 python inference.py
+```
+
+Note: For local compatibility with older setups that expose `HF_TOKEN`, map it explicitly before running:
+
+```bash
+export API_KEY="$HF_TOKEN"
 ```
 
 The script prints only strict tags:
@@ -132,15 +140,18 @@ openenv validate
 
 ## Baseline Scores
 
-Fill after running `python inference.py` against your deployed environment.
+Most recent baseline run (remote Space, Qwen/Qwen2.5-72B-Instruct, proxy endpoint):
 
-- Easy: _TBD_
-- Medium: _TBD_
-- Hard: _TBD_
+- Easy: `1.00`
+- Easy: `0.99`
+- Medium: `0.01`
+- Hard: `0.01`
+
+Note: Medium/Hard may degrade when provider credits are exhausted and return upstream `402` errors.
 
 ## HF Space
 
-Public URL: _TBD_
+Public URL: `https://yaswanthsetty-sql-optimizer.hf.space`
 
 ## Reproducibility
 

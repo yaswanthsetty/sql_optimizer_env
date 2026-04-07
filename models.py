@@ -12,6 +12,11 @@ class SQLAction(BaseModel):
     column: Optional[str] = None
 
 
+class SQLReward(BaseModel):
+    value: float
+    cumulative: Optional[float] = None
+
+
 class SQLObservation(BaseModel):
     done: bool
     reward: Optional[float] = None

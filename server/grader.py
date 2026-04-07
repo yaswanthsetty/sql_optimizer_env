@@ -4,6 +4,16 @@ import sqlite3
 from typing import List, Optional
 
 
+def strict_score(value: float) -> float:
+    """Clamp scores to strict open interval (0, 1)."""
+    v = max(0.0, min(1.0, float(value)))
+    if v <= 0.0:
+        return 0.01
+    if v >= 1.0:
+        return 0.99
+    return v
+
+
 def _query_has_order_by(sql: str) -> bool:
     return " ORDER BY " in f" {sql.upper()} "
 
@@ -38,7 +48,7 @@ def final_grade(
     try:
         submitted_rows = [tuple(r) for r in conn.execute(submitted_sql).fetchall()]
     except sqlite3.Error:
-        return 0.0
+        return strict_score(0.0)
 
     if _query_has_order_by(submitted_sql):
         result_match = submitted_rows == list(gold_rows)
@@ -46,12 +56,12 @@ def final_grade(
         result_match = frozenset(submitted_rows) == frozenset(tuple(r) for r in gold_rows)
 
     if not result_match:
-        return 0.0
+        return strict_score(0.0)
 
     if required_index is not None:
         table, column = required_index
         if not _index_exists(conn, table, column):
-            return 0.0
+            return strict_score(0.0)
 
     score = 0.4
 
@@ -75,7 +85,7 @@ def final_grade(
     elif steps_used <= 8:
         score += 0.1
 
-    return max(0.0, min(1.0, score))
+    return strict_score(score)
 
 
 def partial_reward(previous_obs, new_obs, action) -> float:

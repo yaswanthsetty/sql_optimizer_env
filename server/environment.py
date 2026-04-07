@@ -21,7 +21,7 @@ from server.database import (
     init_db_for_task,
     schema_info,
 )
-from server.grader import final_grade, partial_reward
+from server.grader import final_grade, partial_reward, strict_score
 from server.reward_utils import (
     cost_improvement,
     index_benefit,
@@ -252,14 +252,28 @@ class SQLOptimizerEnvironment(Environment):
                     try:
                         rows = self._execute_rows(sql)
                         if frozenset(rows) == frozenset(self._gold_result):
-                            self._final_score = 1.0
-                            self._last_reward = 1.0
-                            self._accumulated_reward = 1.0
+                            self._final_score = strict_score(1.0)
+                            self._last_reward = self._final_score
+                            self._accumulated_reward = self._final_score
                             self._done = True
                             self._last_execution_result = str(rows[:50])
                             self._last_explain_output = self._get_explain(sql)
-                            obs = self._build_observation(done=True, step_reward=1.0, error="", rows=rows, action=parsed_action)
-                            self._history.append({"step": self._step_count, "action": parsed_action.command, "sql": sql, "reward": 1.0, "error": ""})
+                            obs = self._build_observation(
+                                done=True,
+                                step_reward=self._final_score,
+                                error="",
+                                rows=rows,
+                                action=parsed_action,
+                            )
+                            self._history.append(
+                                {
+                                    "step": self._step_count,
+                                    "action": parsed_action.command,
+                                    "sql": sql,
+                                    "reward": self._final_score,
+                                    "error": "",
+                                }
+                            )
                             self._previous_observation = obs
                             return obs
                     except Exception:
@@ -326,7 +340,8 @@ class SQLOptimizerEnvironment(Environment):
         if self._step_count >= int(self._task.get("max_steps", 10)) and not self._done:
             self._done = True
             self._last_reward = min(self._last_reward, 0.1)
-            self._accumulated_reward = max(0.0, min(1.0, self._accumulated_reward))
+            self._accumulated_reward = strict_score(self._accumulated_reward)
+            self._final_score = strict_score(self._accumulated_reward)
             obs = self._build_observation(done=True, step_reward=self._last_reward, error=new_error, rows=current_rows, action=parsed_action)
 
         self._previous_observation = obs
@@ -347,7 +362,7 @@ class SQLOptimizerEnvironment(Environment):
 
     @property
     def grade(self) -> float:
-        return float(self._final_score)
+        return float(strict_score(self._final_score))
 
     def close(self) -> None:
         if self._conn is not None:

@@ -2,6 +2,7 @@ name: sql_optimizer
 version: "1.0"
 description: "Autonomous SQL query optimization and debugging environment for live SQLite tasks"
 tags:
+  - openenv
   - sqlite
   - reinforcement-learning
   - query-optimization
@@ -9,9 +10,9 @@ tags:
 
 env_vars:
   SQL_TASK: easy
-  API_BASE_URL: ""
+  API_BASE_URL: "https://router.huggingface.co/v1"
   API_KEY: ""
-  MODEL_NAME: ""
+  MODEL_NAME: "Qwen/Qwen2.5-72B-Instruct"
   HF_TOKEN: ""
 
 environment:

@@ -72,8 +72,17 @@ def _error_from_obs(obs: dict[str, Any]) -> str | None:
     return None
 
 
+def _strict_score(value: float) -> float:
+    v = max(0.0, min(1.0, float(value)))
+    if v <= 0.0:
+        return 0.01
+    if v >= 1.0:
+        return 0.99
+    return v
+
+
 def run() -> int:
-    api_base_url = os.getenv("API_BASE_URL")
+    api_base_url = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
     api_key = os.getenv("API_KEY")
     model_name = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
     env_url = os.getenv("ENV_BASE_URL", "http://127.0.0.1:8000")
@@ -89,7 +98,7 @@ def run() -> int:
         for task in TASKS:
             print(f"[START] task={task} env=sql_optimizer model={model_name}")
             print(f"[STEP] step=1 action=execute_query reward=-0.10 done=true error={connect_error}")
-            print("[END] success=false steps=1 score=0.00 rewards=-0.10")
+            print("[END] success=false steps=1 score=0.01 rewards=-0.10")
         return 0
 
     with env_context as env:
@@ -168,9 +177,9 @@ def run() -> int:
             finally:
                 try:
                     score = float(env.grade())
-                    score = max(0.0, min(1.0, score))
+                    score = _strict_score(score)
                 except Exception:
-                    score = max(0.0, min(1.0, sum(rewards)))
+                    score = _strict_score(sum(rewards))
                 rewards_str = ",".join(f"{r:.2f}" for r in rewards)
                 print(
                     f"[END] success={'true' if success else 'false'} steps={steps_used} "
